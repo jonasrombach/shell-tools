@@ -28,7 +28,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-VERSION = '3.0.2'
+VERSION = '3.1.0'
 BG = '#101827'
 CARD = '#162135'
 INK = '#edf2fb'
@@ -64,7 +64,10 @@ class Device:
     deadline: float | None = None
     retry_at: float | None = None
     touched: bool = False
+    pairing_changed: bool = False
     steps: set[str] = field(default_factory=set)
+    preview_plan: str = ''
+    hint: str = ''
 
     @property
     def kind(self) -> tuple[str, str]:
@@ -76,6 +79,16 @@ class Device:
         if 'mouse' in lower:
             return '◉', 'MOUSE'
         return '◇', 'ACCESSORY'
+
+    @property
+    def result_detail(self) -> str:
+        if self.status == 'ready':
+            if not self.touched:
+                return 'Already connected.'
+            return 'New pairing established.' if self.pairing_changed else 'Existing pairing kept.'
+        if self.status == 'failed':
+            return self.hint or 'Switch it off/on, then try again.'
+        return ''
 
 
 class Dashboard:
@@ -90,7 +103,8 @@ class Dashboard:
         self.action_limit = 0.0
         self.scanning = '--scan' in args
         self.scan_finished = False
-        self.preview = '--dry-run' in args or '--list' in args
+        self.list_only = '--list' in args
+        self.preview = self.list_only or '--dry-run' in args
         self.demo = '--demo' in args
         self.log_path = ''
         self.exit_status: int | None = None
@@ -115,6 +129,8 @@ class Dashboard:
                 address = item['address']
                 self.devices.setdefault(address, Device(address, clean(item.get('name') or address)))
             self.scan_finished = True
+        elif kind == 'preview' and device:
+            device.preview_plan = clean(event['plan'])
         elif kind == 'device' and device:
             self.active = address
             device.status = 'active'
@@ -132,6 +148,8 @@ class Dashboard:
                 device.phase = {'--unpair':'Release', '--disconnect':'Release', '--pair':'Pair', '--connect':'Connect'}[self.action]
                 device.phase_action = self.action
                 device.touched = True
+                if self.action in ('--unpair', '--pair'):
+                    device.pairing_changed = True
         elif kind == 'call_end':
             self.action = ''
         elif kind == 'state' and device:
@@ -140,10 +158,16 @@ class Dashboard:
                 device.steps.add('Release')
             if device.paired:
                 device.steps.add('Pair')
+            else:
+                device.steps.discard('Pair')
             if device.paired and device.connected:
                 device.steps.add('Connect')
+            else:
+                device.steps.discard('Connect')
         elif kind == 'device_result' and device:
-            device.status = {'ready':'ready', 'failed':'failed', 'retry':'waiting', 'not_attempted':'unavailable'}[event['outcome']]
+            device.status = {'ready':'ready', 'failed':'failed', 'retry':'waiting',
+                             'not_attempted':'unavailable', 'provisional':'provisional'}[event['outcome']]
+            device.hint = clean(event.get('hint', ''))
             if device.status == 'waiting':
                 device.retry_at = now + event['retry_after_s']
             if device.status == 'ready':
@@ -158,7 +182,7 @@ class Dashboard:
         self.action = ''
         for device in self.devices.values():
             if device.status not in ('ready', 'failed', 'unavailable'):
-                if self.preview and status == 0:
+                if self.preview and status not in (130, 143):
                     device.status = 'preview'
                 elif status in (130, 143):
                     device.status = 'cancelled'
@@ -178,6 +202,7 @@ class Dashboard:
             'ready': ('✓ READY', MINT), 'failed': ('! NEEDS ATTENTION', ROSE),
             'cancelled': ('— STOPPED', AMBER), 'preview': ('◇ SELECTED', VIOLET),
             'unavailable': ('— NOT CHECKED', AMBER),
+            'provisional': ('◇ VERIFYING', VIOLET),
             'waiting': (f'{self.pulse()} RETRYING', AMBER), 'queued': ('· UP NEXT', FAINT),
             'active': (f'{self.pulse()} {device.phase.upper() or "CHECKING"}', VIOLET),
         }
@@ -190,13 +215,15 @@ class Dashboard:
         rail = Text()
         for index, step in enumerate(('Release', 'Pair', 'Connect')):
             if index:
-                rail.append('  ─  ', LINE)
+                rail.append(' ─ ', LINE)
             achieved = step in device.steps
             current = device.status == 'active' and device.phase == step
             rail.append(('✓ ' if achieved else '● ' if current else '· ') + step,
                         MINT if achieved else VIOLET if current else FAINT)
-        if device.status == 'ready':
-            detail = 'Connected to this Mac.' if device.touched else 'Already here. Kept connected.'
+        if device.status in ('ready', 'failed'):
+            detail = device.result_detail
+        elif device.status == 'provisional':
+            detail = 'Connected. Final check pending.'
         elif device.status == 'unavailable':
             detail = 'Bluetooth stopped before this device could be checked.'
         elif device.status == 'waiting':
@@ -204,12 +231,10 @@ class Dashboard:
             detail = f'Giving Bluetooth a moment · round {device.round + 1} next'
             if remaining:
                 detail = f'Next try in {remaining}s · you can switch this device on now'
-        elif device.status == 'failed':
-            detail = 'Switch it off/on, then try again.'
         elif device.status == 'cancelled':
             detail = 'Saved for your next attempt.'
         elif device.status == 'preview':
-            detail = 'Preview only · no connection changes'
+            detail = device.preview_plan
         elif device.status == 'active':
             detail = {'Release':'Clearing the previous local connection.',
                       'Pair':'Establishing a fresh pairing.',
@@ -220,9 +245,13 @@ class Dashboard:
         else:
             detail = 'Waiting its turn.'
         rows = [top, name]
-        if not compact:
+        if self.preview:
+            rows.append(text(device.address, MUTED))
+        elif not compact:
             rows += [text(''), rail]
-        rows += [text(detail, MUTED, overflow='ellipsis', no_wrap=compact)]
+        if detail:
+            rows.append(text(detail, MUTED, overflow='ellipsis',
+                             no_wrap=compact and not self.preview and device.status != 'failed'))
         return Panel(Group(*rows), box=box.ROUNDED, padding=(1 if not compact else 0, 2 if not compact else 1),
                      style=f'{INK} on {CARD}', border_style=color if device.status in ('active', 'ready', 'failed') else LINE)
 
@@ -247,9 +276,16 @@ class Dashboard:
         else:
             eyebrow = 'DEVICE HANDOFF  →  THIS MAC'
         if success:
-            title = 'Your desk. Back in sync.' if not self.preview else 'Here’s the plan.'
-            ready = sum(d.status == 'ready' for d in self.devices.values())
-            subtitle = f'{ready} of {len(self.devices)} devices connected · {self.elapsed:.1f}s total' if not self.preview else f'{len(self.devices)} matching devices · nothing changed'
+            count = len(self.devices)
+            if self.preview:
+                title = 'Devices selected.' if self.list_only else 'Here’s the plan.'
+                subtitle = f'{count} matching {"device" if count == 1 else "devices"} · nothing changed'
+            else:
+                title = 'Your desk. Back in sync.'
+                ready = sum(d.status == 'ready' for d in self.devices.values())
+                subtitle = f'{ready} of {count} devices connected'
+                if not self.demo:
+                    subtitle += f' · {self.elapsed:.1f}s total'
         elif cancelled:
             title, subtitle = 'Paused by you.', 'Your saved devices are ready for another attempt.'
         elif access_blocked:
@@ -257,6 +293,8 @@ class Dashboard:
             subtitle = 'Check permission for the app hosting this terminal.'
         elif finished and not self.devices:
             title, subtitle = 'Couldn’t start the handoff.', self.failure_message or 'See the error above before trying again.'
+        elif finished and self.preview:
+            title, subtitle = 'Preview incomplete.', 'The current state of some devices could not be checked.'
         elif finished:
             title = 'Let’s finish the connection.'
             ready = sum(d.status == 'ready' for d in self.devices.values())
@@ -302,7 +340,7 @@ class Dashboard:
         footer.add_column(ratio=1)
         footer.add_column(justify='right')
         if finished:
-            footer.add_row(text('✓  All set.' if success and not self.preview else '◇  Preview complete.' if success else '◇  Resolve access, then run again.' if access_blocked else '↻  Run magic-repair to retry.', color), text(f'{self.elapsed:.1f}s', MUTED))
+            footer.add_row(text('✓  All set.' if success and not self.preview else '◇  Preview complete.' if success else '◇  Resolve access, then run again.' if access_blocked else '↻  Run magic-repair to retry.', color), text('' if self.demo else f'{self.elapsed:.1f}s', MUTED))
         else:
             footer.add_row(text(f'{self.pulse()}  Working locally', MUTED), text('CTRL C  Cancel', MUTED))
         contents = [header, text(''), hero, text(''), cards, text(''), footer]
@@ -317,8 +355,15 @@ class Dashboard:
             elif finished and not items:
                 rows += [text(subtitle, MUTED)]
             for device in items:
-                rows += [text(device.name, INK, overflow='ellipsis', no_wrap=True),
-                         text(f'  {device.status.upper()}', MINT if device.status == 'ready' else VIOLET)]
+                rows.append(text(device.name, INK, overflow='ellipsis', no_wrap=True))
+                if self.preview:
+                    rows.append(text(device.address, MUTED))
+                    if device.preview_plan:
+                        rows.append(text(device.preview_plan, MUTED))
+                else:
+                    rows.append(text(f'  {device.status.upper()}', MINT if device.status == 'ready' else VIOLET))
+                    if device.result_detail:
+                        rows.append(text(device.result_detail, MUTED))
             rows += [footer]
             contents = rows
         return Align.left(Panel(Group(*contents), box=box.ROUNDED, style=f'{INK} on {BG}',
@@ -459,20 +504,23 @@ def demo(console: Console, static: bool = False) -> int:
     events = [
         (0.0, {'event':'selection', 'devices':[{'address':'demo-keyboard','name':'Magic Keyboard'}, {'address':'demo-trackpad','name':'Magic Trackpad'}]}),
         (.7, {'event':'device','address':'demo-keyboard','round':1,'remaining_s':45}),
-        (.8, {'event':'call_start','address':'demo-keyboard','action':'--unpair','limit_s':5}),
-        (1.4, {'event':'state','address':'demo-keyboard','paired':False,'connected':False}),
-        (1.5, {'event':'call_start','address':'demo-keyboard','action':'--pair','limit_s':12}),
-        (2.7, {'event':'state','address':'demo-keyboard','paired':True,'connected':True}),
-        (2.8, {'event':'device_result','address':'demo-keyboard','outcome':'ready'}),
-        (3.0, {'event':'device','address':'demo-trackpad','round':1,'remaining_s':45}),
-        (3.1, {'event':'call_start','address':'demo-trackpad','action':'--pair','limit_s':12}),
-        (4.0, {'event':'device_result','address':'demo-trackpad','outcome':'retry','retry_after_s':2}),
-        (6.0, {'event':'device','address':'demo-trackpad','round':2,'remaining_s':42}),
-        (6.1, {'event':'call_start','address':'demo-trackpad','action':'--pair','limit_s':12}),
-        (7.0, {'event':'state','address':'demo-trackpad','paired':True,'connected':False}),
-        (7.1, {'event':'call_start','address':'demo-trackpad','action':'--connect','limit_s':8}),
-        (8.0, {'event':'state','address':'demo-trackpad','paired':True,'connected':True}),
-        (8.1, {'event':'device_result','address':'demo-trackpad','outcome':'ready'}),
+        (.8, {'event':'call_start','address':'demo-keyboard','action':'--connect','limit_s':3}),
+        (1.5, {'event':'call_end'}),
+        (1.5, {'event':'state','address':'demo-keyboard','paired':True,'connected':True}),
+        (1.5, {'event':'device_result','address':'demo-keyboard','outcome':'provisional'}),
+        (1.7, {'event':'device','address':'demo-trackpad','round':1,'remaining_s':45}),
+        (1.8, {'event':'call_start','address':'demo-trackpad','action':'--connect','limit_s':3}),
+        (2.6, {'event':'call_end'}),
+        (2.6, {'event':'state','address':'demo-trackpad','paired':True,'connected':False}),
+        (2.8, {'event':'call_start','address':'demo-trackpad','action':'--unpair','limit_s':5}),
+        (3.3, {'event':'call_end'}),
+        (3.3, {'event':'state','address':'demo-trackpad','paired':False,'connected':False}),
+        (3.4, {'event':'call_start','address':'demo-trackpad','action':'--pair','limit_s':12}),
+        (4.4, {'event':'call_end'}),
+        (4.4, {'event':'state','address':'demo-trackpad','paired':True,'connected':True}),
+        (4.4, {'event':'device_result','address':'demo-trackpad','outcome':'provisional'}),
+        (4.6, {'event':'device_result','address':'demo-keyboard','outcome':'ready'}),
+        (4.7, {'event':'device_result','address':'demo-trackpad','outcome':'ready'}),
     ]
     try:
         for at, event in events:
@@ -498,7 +546,7 @@ def show_help(console: Console):
                    text('Power-cycle your accessories, then run magic-repair.', MUTED))
     groups = [
         ('EVERYDAY', [('magic-repair','Bring remembered devices here'), ('--scan','Find and add a new device'), ('--dry-run / --list','Preview the plan / list targets'), ('--demo','Watch the design preview; no Bluetooth access')]),
-        ('RECOVERY', [('--force','Renew an already connected device'), ('--reconnect','Keep pairing; refresh the connection'), ('--diagnose','Save private local diagnostics'), ('--timeout N','Total device budget, default 45s'), ('--attempts N','Recovery rounds, default 3'), ('--pair-timeout N','Pairing limit, default 12s; 30s with --scan')]),
+        ('RECOVERY', [('--re-pair','Renew pairing without trying to connect first'), ('--force','Renew an already connected device'), ('--reconnect','Keep pairing; refresh the connection'), ('--diagnose','Save private local diagnostics'), ('--timeout N','Total device budget, default 45s'), ('--attempts N','Recovery rounds, default 3'), ('--pair-timeout N','Pairing limit, default 12s; 30s with --scan')]),
         ('SELECTION & HELP', [('-s / --search TERM','All literal terms must match; repeatable'), ('-d / --device MAC','Select exact addresses; repeatable'), ('--config FILE','Use a different configuration'), ('--no-color','Respect a monochrome terminal'), ('-h / --help','Show this guide'), ('-v / --version','Show version')]),
     ]
     contents = [header]

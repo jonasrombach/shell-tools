@@ -1,8 +1,11 @@
 """Behavior tests with a stateful blueutil double; never touch real Bluetooth."""
+import errno
 import json
 import os
 import pty
+import select
 import signal
+import sys
 from copy import deepcopy
 from pathlib import Path
 import subprocess
@@ -24,6 +27,10 @@ with open(os.environ['FAKE_LOG'], 'a') as f: f.write(json.dumps(a) + '\n')
 cmd = a[0]
 d = next((d for d in s['devices'] if len(a)>1 and d['address']==a[1]), None)
 if cmd == s.get('hang'):
+    if s.get('spawn_descendant'):
+        import subprocess
+        descendant = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+        Path(os.environ['FAKE_STATE'] + '.descendant').write_text(str(descendant.pid))
     if s.get('pair_before_hang'):
         d['paired'] = True
         p.write_text(json.dumps(s))
@@ -49,6 +56,7 @@ elif cmd == '--paired':
 elif cmd == '--inquiry':
     time.sleep(s.get('inquiry_delay', 0))
     print(s.get('inquiry_raw', json.dumps(s.get('nearby', []))))
+    if s.get('inquiry_fails_after_output'): sys.exit(1)
 elif cmd == '--power': print(s.get('power', 1))
 elif cmd == '--is-connected': print(int(d['connected']) if d else 0)
 elif cmd == '--info': print(s.get('info_raw', json.dumps(d or {'address':a[1], 'paired':False, 'connected':False})))
@@ -59,6 +67,9 @@ elif cmd == '--pair':
     time.sleep(s.get('pair_delay', 0))
     if s.get('prompt'):
         print('Input passkey 123456 on "Magic Keyboard"', file=sys.stderr)
+    if s.get('confirm'):
+        print('Confirm matching passkey (yes/no)? ', end='', file=sys.stderr, flush=True)
+        if sys.stdin.readline().strip() != 'yes': sys.exit(1)
     if not d:
         d = dict(address=a[1], name=a[1], connected=False)
         nearby = next((x for x in s.get('nearby', []) if x['address'].lower().replace('-', ':') == a[1]), None)
@@ -69,6 +80,8 @@ elif cmd == '--pair':
 elif cmd == '--connect':
     if not d or not d['paired']: sys.exit(1)
     if not s.get('false_connect'): d['connected'] = True
+    if a[1] == s.get('connect_drops_first'):
+        s['devices'][0]['connected'] = False
 elif cmd == '--disconnect': d['connected'] = False
 elif cmd == '--wait-connect':
     if not d['connected']: sys.exit(75)
@@ -97,7 +110,23 @@ class MagicRepairTests(unittest.TestCase):
                         XDG_STATE_HOME=str(self.root / 'state'),
                         XDG_DATA_HOME=str(self.root / 'data'),
                         MAGIC_REPAIR_UI_ACTIVE='1',
-                        FAKE_STATE=str(self.state), FAKE_LOG=str(self.log))
+                        FAKE_STATE=str(self.state), FAKE_LOG=str(self.log),
+                        REAL_PYTHON=sys.executable, FAKE_PERMISSION='allowed')
+        runtime_python = self.root / 'data/shell-tools/magic-repair-ui/bin/python'
+        runtime_python.parent.mkdir(parents=True)
+        runtime_python.write_text('''#!/bin/bash
+case ${1##*/} in
+    permissions.py)
+        case $FAKE_PERMISSION in
+            134|137) exit "$FAKE_PERMISSION" ;;
+            hang) exec /bin/sleep 60 ;;
+            *) printf '%s\n' "$FAKE_PERMISSION"; exit 0 ;;
+        esac ;;
+    discovery.py) exec blueutil --inquiry 10 --format json ;;
+esac
+exec "$REAL_PYTHON" "$@"
+''')
+        runtime_python.chmod(0o755)
 
     def save(self):
         self.state.write_text(json.dumps(self.data))
@@ -113,32 +142,33 @@ class MagicRepairTests(unittest.TestCase):
     def mutations(self):
         return [a for a in self.calls() if a[0] in ('--pair', '--unpair', '--connect', '--disconnect')]
 
-    def test_default_repairs_and_verifies(self):
+    def test_default_retains_a_working_pairing(self):
         result = self.run_tool()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual([a[0] for a in self.mutations()], ['--unpair', '--pair', '--connect'])
+        self.assertEqual(self.mutations(), [['--connect', MAC]])
         self.assertIn(['--info', MAC, '--format', 'json'], self.calls())
         self.assertIn('1 connected, 0 failed', result.stdout)
 
+    def test_default_renews_only_after_an_unconfirmed_reconnect(self):
+        self.data['fail_once'] = '--connect'
+        self.save()
+        result = self.run_tool()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([a[0] for a in self.mutations()], ['--connect', '--unpair', '--pair', '--connect'])
+
     def test_permission_denied_stops_before_bluetooth_or_pairing(self):
-        permission_python = self.root / 'data/shell-tools/magic-repair-ui/bin/python'
-        permission_python.parent.mkdir(parents=True)
-        permission_python.write_text('#!/bin/bash\nprintf "denied\\n"\n')
-        permission_python.chmod(0o755)
+        self.env['FAKE_PERMISSION'] = 'denied'
         result = self.run_tool('--diagnose')
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual([a[0] for a in self.calls()], ['--version'])
+        self.assertEqual(self.calls(), [])
         events = self.diagnostic_events()
         self.assertTrue(any(e['event'] == 'failure' and e['reason'] == 'bluetooth_access' for e in events))
         self.assertIn('Quit and reopen', result.stderr)
 
     def test_permission_helper_abort_is_not_reported_as_missing_dependencies(self):
-        permission_python = self.root / 'data/shell-tools/magic-repair-ui/bin/python'
-        permission_python.parent.mkdir(parents=True)
         for code in (134, 137):
             with self.subTest(exit_status=code):
-                permission_python.write_text(f'#!/bin/bash\nexit {code}\n')
-                permission_python.chmod(0o755)
+                self.env['FAKE_PERMISSION'] = str(code)
                 result = self.run_tool('--diagnose')
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertEqual(self.mutations(), [])
@@ -148,14 +178,19 @@ class MagicRepairTests(unittest.TestCase):
                 self.assertTrue(any(e['event'] == 'permission' and e['state'] == 'aborted' for e in events))
 
     def test_undecided_permission_stops_before_discovery(self):
-        permission_python = self.root / 'data/shell-tools/magic-repair-ui/bin/python'
-        permission_python.parent.mkdir(parents=True)
-        permission_python.write_text('#!/bin/bash\nprintf "not_determined\\n"\n')
-        permission_python.chmod(0o755)
+        self.env['FAKE_PERMISSION'] = 'not_determined'
         result = self.run_tool('--scan')
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(self.calls(), [])
         self.assertIn('If it is missing, use +', result.stderr)
+
+    def test_permission_check_has_a_deadline(self):
+        self.env['FAKE_PERMISSION'] = 'hang'
+        result = self.run_tool('--diagnose')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('authorization check timed out', result.stderr)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse((self.root / 'state/magic-repair/repair.lock').exists())
 
     def test_api_abort_reports_access_failure_before_selection(self):
         self.data.update(fail='--paired', fail_code=134)
@@ -176,7 +211,7 @@ class MagicRepairTests(unittest.TestCase):
         self.save()
         result = self.run_tool('-s', '[jonas].* "|\\')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(self.mutations()), 3)
+        self.assertEqual(self.mutations(), [['--connect', MAC]])
         result = self.run_tool('-s', '.*other')
         self.assertEqual(result.returncode, 1)
 
@@ -196,11 +231,74 @@ class MagicRepairTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
 
     def test_preview_and_list_are_read_only(self):
-        for option in ('--dry-run', '--list'):
-            result = self.run_tool(option)
-            self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.run_tool('--list')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('--info', [call[0] for call in self.calls()])
+        result = self.run_tool('--dry-run')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Try to connect first', result.stdout)
         self.assertEqual(self.mutations(), [])
         self.assertFalse((self.root / 'state').exists())
+
+    def test_dashboard_shows_addresses_and_preview_actions(self):
+        for args, expected in ((('--dry-run',), 'Try to connect first'),
+                               (('--dry-run', '--force'), 'Renew the local pairing'),
+                               (('--list',), 'Devices selected.')):
+            with self.subTest(args=args):
+                status, output = self.run_dashboard(*args)
+                self.assertEqual(status, 0, output)
+                self.assertIn(MAC, output)
+                self.assertIn(expected, output)
+        self.assertEqual(self.mutations(), [])
+        self.assertFalse((self.root / 'state').exists())
+
+    def test_dashboard_reports_when_it_kept_or_renewed_a_pairing(self):
+        self.data['devices'].append(dict(address=OTHER, name='Magic Keyboard Jonas',
+                                         paired=True, connected=False))
+        self.data.update(fail_once='--connect', fail_once_device=OTHER)
+        self.save()
+        status, output = self.run_dashboard()
+        self.assertEqual(status, 0, output)
+        self.assertIn('Existing pairing kept.', output)
+        self.assertIn('New pairing established.', output)
+
+    def run_dashboard(self, *args, response=None):
+        env = dict(self.env, MAGIC_REPAIR_UI_ACTIVE='0', TERM='xterm-256color',
+                   NO_COLOR='1', COLUMNS='80', LINES='24')
+        pid, master = pty.fork()
+        if pid == 0:
+            os.execve(TEST_BASH, [TEST_BASH, str(SCRIPT), '--config', str(self.config), *args], env)
+        status = None
+        try:
+            deadline = time.monotonic() + 12
+            output = bytearray()
+            while time.monotonic() < deadline:
+                if not select.select([master], [], [], 0.1)[0]:
+                    continue
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
+                    break
+                if not chunk:
+                    break
+                output.extend(chunk)
+                if response and response[0] in output:
+                    os.write(master, response[1])
+                    response = None
+            while time.monotonic() < deadline:
+                finished, result = os.waitpid(pid, os.WNOHANG)
+                if finished:
+                    status = os.waitstatus_to_exitcode(result)
+                    return status, output.decode(errors='replace')
+                time.sleep(0.05)
+            self.fail('Dashboard did not exit before the test deadline')
+        finally:
+            os.close(master)
+            if status is None:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
 
     def test_connected_skipped_unless_forced(self):
         self.data['devices'][0]['connected'] = True
@@ -219,7 +317,7 @@ class MagicRepairTests(unittest.TestCase):
     def test_failed_pair_remembers_target_for_next_invocation(self):
         self.data['fail'] = '--pair'
         self.save()
-        result = self.run_tool()
+        result = self.run_tool('--re-pair')
         self.assertEqual(result.returncode, 1)
         self.assertIn('0 connected, 1 failed', result.stdout)
         self.data = json.loads(self.state.read_text())
@@ -258,7 +356,7 @@ class MagicRepairTests(unittest.TestCase):
             self.data.update(change)
             self.data.pop('fail', None) if 'sticky' in change else None
             self.save()
-            self.assertEqual(self.run_tool().returncode, 1)
+            self.assertEqual(self.run_tool('--re-pair').returncode, 1)
         self.assertTrue(all(a[0] == '--unpair' for a in self.mutations()))
 
     def test_successful_connect_command_requires_confirmed_connection(self):
@@ -270,16 +368,44 @@ class MagicRepairTests(unittest.TestCase):
         self.data['devices'].append(dict(address=OTHER, name='Magic Keyboard Jonas', paired=True, connected=True))
         self.data['fail'] = '--pair'
         self.save()
-        result = self.run_tool()
+        result = self.run_tool('--re-pair')
         self.assertEqual(result.returncode, 1)
         self.assertIn('1 connected, 1 failed', result.stdout)
 
     def test_pair_timeout_is_bounded(self):
+        self.data['devices'][0]['paired'] = False
         self.data['hang'] = '--pair'
         self.save()
-        result = self.run_tool('--timeout', '1')
+        result = self.run_tool('--device', MAC, '--pair-timeout', '1')
         self.assertEqual(result.returncode, 1)
-        self.assertTrue('Timed out' in result.stderr or 'budget exhausted' in result.stderr)
+        self.assertIn('Timed out while pairing', result.stderr)
+
+    def test_short_budget_preserves_the_pairing(self):
+        for mode in ('--re-pair', '--force'):
+            with self.subTest(mode=mode):
+                result = self.run_tool(mode, '--timeout', '1')
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('Insufficient time', result.stderr)
+                self.assertEqual(self.mutations(), [])
+                self.assertTrue(json.loads(self.state.read_text())['devices'][0]['paired'])
+        self.data['fail_once'] = '--connect'
+        self.save()
+        result = self.run_tool('--timeout', '5')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('Insufficient time', result.stderr)
+        self.assertEqual(self.mutations(), [['--connect', MAC]])
+        self.assertTrue(json.loads(self.state.read_text())['devices'][0]['paired'])
+
+    def test_final_check_detects_connection_lost_while_repairing_second_device(self):
+        self.data['devices'].append(dict(address=OTHER, name='Magic Keyboard Jonas',
+                                         paired=True, connected=False))
+        self.data['connect_drops_first'] = OTHER
+        self.save()
+        result = self.run_tool()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f'Final connection check did not confirm {MAC}', result.stderr)
+        self.assertIn('1 connected, 1 failed', result.stdout)
+        self.assertEqual(self.mutations(), [['--connect', MAC], ['--connect', OTHER]])
 
     def test_argument_validation_precedes_bluetooth(self):
         for args in (('-s',), ('--wat',), ('--attempts', '0'), ('--timeout', '301'),
@@ -304,10 +430,19 @@ class MagicRepairTests(unittest.TestCase):
         self.assertEqual(self.run_tool().returncode, 1)
         self.assertEqual(self.mutations(), [])
 
+    def test_cache_directory_stops_before_mutations(self):
+        target = self.root / 'state/magic-repair/devices.json'
+        target.mkdir(parents=True)
+        result = self.run_tool('--re-pair')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Expected a regular file', result.stderr)
+        self.assertEqual(self.mutations(), [])
+        self.assertEqual(list(target.iterdir()), [])
+
     def test_retries_transient_pair_failure(self):
         self.data['fail_once'] = '--pair'
         self.save()
-        result = self.run_tool('--attempts', '2')
+        result = self.run_tool('--re-pair', '--attempts', '2')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([a[0] for a in self.mutations()], ['--unpair', '--pair', '--pair', '--connect'])
 
@@ -323,7 +458,7 @@ class MagicRepairTests(unittest.TestCase):
     def assert_signal_cleanup(self, *extra_args):
         self.data['hang'] = '--pair'
         self.save()
-        proc = subprocess.Popen([TEST_BASH, str(SCRIPT), '--config', str(self.config), *extra_args],
+        proc = subprocess.Popen([TEST_BASH, str(SCRIPT), '--config', str(self.config), '--re-pair', *extra_args],
                                 env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True)
         self.addCleanup(lambda: proc.kill() if proc.poll() is None else None)
@@ -352,7 +487,7 @@ class MagicRepairTests(unittest.TestCase):
 
     def test_fixed_targets_in_config(self):
         self.config.write_text(f'device = "{MAC}"\n')
-        result = self.run_tool()
+        result = self.run_tool('--re-pair')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.mutations()[0], ['--unpair', MAC])
 
@@ -381,7 +516,7 @@ class MagicRepairTests(unittest.TestCase):
     def test_failed_pair_with_successful_side_effect_is_not_repeated(self):
         self.data['mutate_then_fail'] = '--pair'
         self.save()
-        result = self.run_tool('--attempts', '3')
+        result = self.run_tool('--re-pair', '--attempts', '3')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([a[0] for a in self.mutations()], ['--unpair', '--pair', '--connect'])
 
@@ -394,27 +529,27 @@ class MagicRepairTests(unittest.TestCase):
     def test_pair_that_connects_needs_no_redundant_connect(self):
         self.data['auto_connect_on_pair'] = True
         self.save()
-        self.assertEqual(self.run_tool().returncode, 0)
+        self.assertEqual(self.run_tool('--re-pair').returncode, 0)
         self.assertEqual([a[0] for a in self.mutations()], ['--unpair', '--pair'])
 
     def test_delayed_unpair_is_observed_not_reissued(self):
         self.data['unpair_after_reads'] = 2
         self.save()
-        result = self.run_tool()
+        result = self.run_tool('--re-pair')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([a[0] for a in self.mutations()].count('--unpair'), 1)
 
     def test_connect_retries_preserve_new_pairing(self):
         self.data['fail_once'] = '--connect'
         self.save()
-        self.assertEqual(self.run_tool('--attempts', '2').returncode, 0)
+        self.assertEqual(self.run_tool('--re-pair', '--attempts', '2').returncode, 0)
         self.assertEqual([a[0] for a in self.mutations()], ['--unpair', '--pair', '--connect', '--connect'])
 
     def test_all_devices_get_first_attempt_before_retries(self):
         self.data['devices'].append(dict(address=OTHER, name='Magic Keyboard Jonas', paired=True, connected=False))
         self.data.update(fail_once='--pair', fail_once_device=MAC)
         self.save()
-        result = self.run_tool('--attempts', '2')
+        result = self.run_tool('--re-pair', '--attempts', '2')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([a[1] for a in self.mutations() if a[0] == '--pair'], [MAC, OTHER, MAC])
 
@@ -426,7 +561,7 @@ class MagicRepairTests(unittest.TestCase):
                 self.data['devices'] = self.data['devices'][:1] + [dict(address=OTHER, name='Magic Keyboard Jonas', paired=True, connected=False)]
                 self.save()
                 self.log.unlink(missing_ok=True)
-                result = self.run_tool('--attempts', '3')
+                result = self.run_tool('--re-pair', '--attempts', '3')
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertEqual([a[0] for a in self.mutations()], ['--unpair', '--pair'])
                 self.assertIn('Not completed', result.stderr)
@@ -448,17 +583,18 @@ class MagicRepairTests(unittest.TestCase):
     def test_pair_timeout_rechecks_before_retrying(self):
         self.data.update(hang='--pair', pair_before_hang=True)
         self.save()
-        result = self.run_tool('--pair-timeout', '1', '--attempts', '2')
+        result = self.run_tool('--re-pair', '--pair-timeout', '1', '--attempts', '2')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([a[0] for a in self.mutations()], ['--unpair', '--pair', '--connect'])
 
     def test_total_budget_caps_all_rounds(self):
+        self.data['devices'][0]['paired'] = False
         self.data['hang'] = '--pair'
         self.save()
         started = time.monotonic()
-        result = self.run_tool('--attempts', '10', '--timeout', '2')
+        result = self.run_tool('--device', MAC, '--attempts', '10', '--timeout', '4')
         self.assertEqual(result.returncode, 1)
-        self.assertLess(time.monotonic() - started, 4)
+        self.assertLess(time.monotonic() - started, 6)
         self.assertEqual([a[0] for a in self.mutations()].count('--pair'), 1)
 
     def test_invalid_state_fails_without_mutation_or_retry(self):
@@ -468,10 +604,19 @@ class MagicRepairTests(unittest.TestCase):
         self.assertEqual(self.mutations(), [])
         self.assertEqual([a[0] for a in self.calls()].count('--info'), 1)
 
+    def test_state_for_a_different_address_cannot_authorize_unpairing(self):
+        self.data['info_raw'] = json.dumps(dict(address=OTHER, paired=True, connected=False))
+        self.save()
+        result = self.run_tool('--force')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Invalid device state', result.stderr)
+        self.assertEqual(self.mutations(), [])
+
     def test_wait_feedback_and_plain_redirected_output(self):
+        self.data['devices'][0]['paired'] = False
         self.data['hang'] = '--pair'
         self.save()
-        result = self.run_tool('--timeout', '7')
+        result = self.run_tool('--device', MAC, '--timeout', '8')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('Still pairing', result.stderr)
         self.assertIn('Ctrl-C cancels', result.stdout)
@@ -540,17 +685,18 @@ class MagicRepairTests(unittest.TestCase):
         self.assertEqual(latest.resolve().parent.stat().st_mode & 0o777, 0o700)
 
     def test_diagnostic_prompts_remain_visible_without_persisting_pin(self):
-        self.data['prompt'] = True
+        self.data.update(prompt=True, confirm=True)
         self.save()
-        result = self.run_tool('--diagnose')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('123456', result.stderr)
+        status, output = self.run_dashboard('--diagnose', '--re-pair',
+                                            response=(b'(yes/no)?', b'yes\n'))
+        self.assertEqual(status, 0, output)
+        self.assertIn('123456', output)
         self.assertNotIn('123456', json.dumps(self.diagnostic_events()))
 
     def test_diagnostics_capture_hci_code_and_failed_run(self):
         self.data.update(fail='--pair', fail_message='Failed to pair "address" with error 0x05 (Authentication Failure)')
         self.save()
-        result = self.run_tool('--diagnose')
+        result = self.run_tool('--re-pair', '--diagnose')
         self.assertEqual(result.returncode, 1)
         events = self.diagnostic_events()
         self.assertTrue(any(e.get('hci_error') == '0x05' for e in events))
@@ -563,13 +709,17 @@ class MagicRepairTests(unittest.TestCase):
         self.assertEqual(self.diagnostic_events()[-1]['exit_status'], 0)
 
     def test_diagnostics_log_timeout_and_cleanup_capture_child(self):
-        self.data['hang'] = '--pair'
+        self.data.update(hang='--pair', spawn_descendant=True)
         self.save()
-        result = self.run_tool('--diagnose', '--timeout', '3')
+        result = self.run_tool('--diagnose', '--re-pair', '--pair-timeout', '1')
         self.assertEqual(result.returncode, 1)
         events = self.diagnostic_events()
-        self.assertTrue(any(e.get('timed_out') for e in events))
+        self.assertTrue(any(e.get('action') == '--pair' and e.get('timed_out') for e in events))
         self.assertEqual(events[-1]['exit_status'], 1)
+        pid = int(Path(str(self.state) + '.descendant').read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+        self.assertFalse((self.root / 'state/magic-repair/repair.lock').exists())
 
     def test_diagnostics_record_interruption_and_clean_up_children(self):
         self.assert_signal_cleanup('--diagnose')
@@ -616,10 +766,12 @@ class MagicRepairTests(unittest.TestCase):
         self.assertFalse((self.root / 'state').exists())
 
     def test_scan_failure_stops_before_changing_known_devices(self):
-        self.data['fail'] = '--inquiry'
+        self.data['inquiry_fails_after_output'] = True
+        self.data['nearby'] = [dict(address=OTHER, name='Magic Keyboard Jonas')]
         self.save()
         self.assertEqual(self.run_tool('--scan').returncode, 1)
         self.assertEqual(self.mutations(), [])
+        self.assertFalse((self.root / 'state/magic-repair/devices.json').exists())
 
     def test_scan_rejects_malformed_discovery_data(self):
         self.data['inquiry_raw'] = '[{"address":"bad","name":"Magic Jonas"}]'

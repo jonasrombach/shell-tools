@@ -57,9 +57,10 @@ The installation script adds the repository's `scripts` directory to your PATH b
 The script will automatically detect your shell and add the scripts directory to your PATH.
 It also installs Rich for Magic Repair in an isolated environment under
 `~/.local/share/shell-tools/magic-repair-ui` (respecting `XDG_DATA_HOME`).
-Python 3.10+ and macOS 10.15+ are required; system Python packages are not changed. PyObjC's
-CoreBluetooth bridge is also installed there to read authorization safely. Installation
-can be rerun to refresh the UI dependencies without duplicating the PATH entry.
+Python 3.10+ and macOS 10.15+ are required. Dependencies in the isolated
+environment include PyObjC's CoreBluetooth and IOBluetooth bridges for the
+authorization check and on-demand discovery. Rerun the installer to refresh
+these dependencies without duplicating the PATH entry.
 
 ### Updating
 Since scripts remain in the repository, updating is simple:
@@ -89,7 +90,7 @@ or access to the other Mac is needed.
 **Dependencies:**
 - `blueutil` (install with `brew install blueutil`)
 - `jq` (install with `brew install jq`)
-- Python 3.10+, Rich 15+ and PyObjC CoreBluetooth (installed in an isolated environment)
+- Python 3.10+, Rich 15+, and PyObjC CoreBluetooth and IOBluetooth (installed in an isolated environment)
 
 **Usage:**
 ```bash
@@ -102,17 +103,22 @@ magic-repair --list                     # Show matching devices only
 magic-repair -s Magic -s Jonas          # All terms must match (literal, case-insensitive)
 magic-repair --device AA:BB:CC:DD:EE:FF # Target a known address, even if unpaired
 magic-repair --reconnect                # Preserve pairing; only reconnect
+magic-repair --re-pair                  # Renew a disconnected device's local pairing directly
 magic-repair --force                    # Renew even an already connected device
 ```
 
-By default, matching devices already connected to this Mac are skipped. For
-each other target the tool removes its stale local pairing, pairs again,
-connects and verifies both pairing and connection state. Every device gets a
+By default, matching devices already paired and connected to this Mac are
+skipped. For a disconnected target with a local pairing, Magic Repair first
+tries to connect for up to 3 seconds and checks the result. If the device is
+still paired and disconnected, the tool can renew the local pairing and
+connect. An unpaired target goes straight to pairing. Every device gets a
 first attempt before retries start, so an unavailable Trackpad does not consume
 all its retries before the Keyboard is tried. Already completed steps are kept:
 pairing is removed at most once per device, and a failed connection does not
 discard a newly established pairing. After a command fails or times out, the
-tool checks what actually happened before deciding what to do next.
+tool checks what actually happened before deciding what to do next. Once
+repairs are done, it rechecks each provisionally connected target before
+reporting success.
 
 Devices already selected on this Mac are remembered by their Bluetooth address,
 so they remain targets even if they later disappear from the paired list.
@@ -127,20 +133,26 @@ confirmation/PIN entry; `--pair-timeout` can override it. The total per-device
 budget still applies, and automatic pairing returns immediately when complete.
 
 An off device cannot be discovered by radio. A known address allows direct
-pair/connect attempts once the device becomes available. Inquiry support depends
-on blueutil and the device's Bluetooth mode; some BLE-only devices do not appear.
+pair/connect attempts once the device becomes available. Discovery uses Apple's
+Classic Bluetooth inquiry. Some BLE-only devices do not appear.
 If a new accessory is not found, pair it once by cable/Bluetooth settings or
 specify its address with `--device`. Failed, timed-out or invalid scans stop
-before any device pairing is changed. `--scan --list` and `--scan --dry-run`
-perform discovery only; diagnostic logging remains optional.
+before any device pairing is changed. A successful scan can return zero nearby
+devices and still use known targets. `--scan --list` lists selected names and
+addresses. `--scan --dry-run` also reads their current state and shows the
+planned action per device. Diagnostic logging remains optional.
 
 Recovery has a **45-second elapsed budget per device**, starting with its first
 attempt. Pauses and time spent on other devices count toward that deadline;
 it is never reset. The total run can take longer than 45 seconds for multiple
-devices, and process cleanup adds a small amount of overhead. Pairing calls
+devices. Process cleanup and the final check (up to 2 seconds per provisionally
+connected target) add time after recovery. Pairing calls
 have a 12-second limit, connection calls 8 seconds, and local state queries
 3 seconds. Local unpair/disconnect calls and initial discovery are limited to
-5 seconds. All steps are also capped by the remaining device budget.
+5 seconds. Recovery steps are also capped by the remaining device budget.
+Before removing a pairing, the tool checks that Bluetooth is on and reserves
+enough time to remove the pairing, confirm it, pair, connect and verify the
+result. If the remaining budget is too short, the existing pairing is kept.
 
 Up to three recovery rounds are allowed, with 2-second and then 5-second
 cooldowns; time spent trying another device can satisfy that cooldown. Waiting
@@ -160,8 +172,9 @@ default mode. Pairing prompts and original Bluetooth errors stay visible.
 The normal English terminal UI is a live dashboard: responsive device cards,
 lavender/mint status accents, a Release → Pair → Connect rail, retry states and
 a final per-device result. It stays in the normal terminal scrollback rather
-than taking over the whole screen. `magic-repair --demo` previews the design
-without accessing Bluetooth. There is no appearance-mode choice to configure.
+than taking over the whole screen. The final cards show which devices kept
+their pairing and which needed a new one. `magic-repair --demo` shows both
+paths without accessing Bluetooth.
 
 Pairing prompts pause redraws and keep stdin attached to the terminal. Original
 Bluetooth responses remain visible; the dashboard resumes when the step ends.
@@ -232,7 +245,8 @@ Bluetooth connection checks cannot prove that keys or gestures work.
 **Bluetooth permissions:** The tool reads authorization before device discovery
 or pairing. If permission is undecided, denied or restricted, interactive runs
 open **System Settings → Privacy & Security → Bluetooth** and stop safely.
-Noninteractive runs print instructions without opening settings. `--demo` and
+Noninteractive runs print instructions without opening settings. The authorization
+check has a 3-second limit. `--demo` and
 `--help` do not check Bluetooth access.
 
 Some terminal apps, including versions of WezTerm, lack the

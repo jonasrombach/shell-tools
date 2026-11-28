@@ -1,5 +1,9 @@
 # magic-repair: review and research
 
+This document records the earlier implementation and hardware checks. See
+[the README](../README.md#magic-repair) for the reconnect-first policy and
+native scan introduced in 3.1.0.
+
 Reviewed 2026-10-25. Goal: use the same Apple Magic Keyboard and Magic Trackpad
 with a personal and a work Mac, with different Apple Accounts. The user briefly
 power-cycles the accessories, then runs the command on the desired Mac.
