@@ -443,11 +443,21 @@ exec "$REAL_PYTHON" "$@"
     def test_bluetooth_link_without_registered_input_is_not_success(self):
         self.data['hid_missing'] = True
         self.save()
-        result = self.run_tool('--attempts', '2')
+        result = self.run_tool('--attempts', '2', '--diagnose')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('macOS input not confirmed', result.stdout)
         self.assertIn('0 connected, 1 failed', result.stdout)
         self.assertEqual(self.mutations(), [['--connect', MAC]])
+        self.assertEqual([e['state'] for e in self.diagnostic_events() if e['event'] == 'input_state'],
+                         ['missing', 'missing'])
+
+    def test_diagnostics_distinguish_unavailable_input_query(self):
+        self.data['fail'] = '--input-status'
+        self.save()
+        result = self.run_tool('--diagnose')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual([e['state'] for e in self.diagnostic_events() if e['event'] == 'input_state'],
+                         ['unavailable'])
 
     def test_link_that_drops_before_input_registration_can_be_renewed(self):
         self.data['drop_before_input'] = MAC
@@ -493,6 +503,7 @@ exec "$REAL_PYTHON" "$@"
         self.save()
         result = self.run_tool('--re-pair', '--attempts', '2')
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('switch it off/on now', result.stderr)
         self.assertEqual([a[0] for a in self.mutations()], ['--unpair', '--pair', '--pair', '--connect'])
 
     def test_existing_lock_prevents_mutations(self):
@@ -725,6 +736,7 @@ exec "$REAL_PYTHON" "$@"
         self.assertEqual(events[-1]['exit_status'], 0)
         self.assertTrue(any(e['event'] == 'dependency' and e['blueutil_version'] == '2.14.0-test' for e in events))
         self.assertTrue(any(e['event'] == 'state' and e['paired'] and e['connected'] for e in events))
+        self.assertTrue(any(e['event'] == 'input_state' and e['state'] == 'registered' for e in events))
         starts = [e for e in events if e['event'] == 'call_start']
         ends = [e for e in events if e['event'] == 'call_end']
         self.assertEqual(len(starts), len(ends))

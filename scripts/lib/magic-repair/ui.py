@@ -28,7 +28,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-VERSION = '3.1.3'
+VERSION = '3.1.4'
 BG = '#101827'
 CARD = '#162135'
 INK = '#edf2fb'
@@ -160,10 +160,6 @@ class Dashboard:
                 device.steps.add('Pair')
             else:
                 device.steps.discard('Pair')
-            if device.paired and device.connected:
-                device.steps.add('Connect')
-            else:
-                device.steps.discard('Connect')
         elif kind == 'device_result' and device:
             device.status = {'ready':'ready', 'failed':'failed', 'retry':'waiting',
                              'not_attempted':'unavailable', 'provisional':'provisional'}[event['outcome']]
@@ -230,7 +226,7 @@ class Dashboard:
             remaining = max(0, int((device.retry_at or self.clock()) - self.clock() + .99))
             detail = device.hint or f'Giving Bluetooth a moment · round {device.round + 1} next'
             if remaining:
-                detail = f'Next try in {remaining}s · you can switch this device on now'
+                detail = f'Next try in {remaining}s · keep this device switched on'
         elif device.status == 'cancelled':
             detail = 'Saved for your next attempt.'
         elif device.status == 'preview':

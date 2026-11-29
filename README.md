@@ -192,8 +192,9 @@ UI and saves timestamped JSONL events under
 `~/.local/state/magic-repair/logs/run-…/events.jsonl` (respecting
 `XDG_STATE_HOME`). `logs/latest.jsonl` points to the latest diagnostic run.
 The log includes tool/OS versions, terminal type, selected names/addresses,
-step limits, exit codes, extracted HCI error codes, observed pairing/connection
-states and the final result. It does not record typed input, pairing PINs or
+step limits, exit codes, extracted HCI error codes, observed pairing and
+connection states, macOS input registration for checked targets, and the final
+result. It does not record typed input, pairing PINs or
 the complete list of unrelated paired devices. Original Bluetooth errors and
 prompts remain visible in the terminal. Only their HCI error code is retained;
 temporary stderr capture is deleted on exit. Log files are private to your user

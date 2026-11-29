@@ -4,7 +4,7 @@
 set -o pipefail
 run_started=$SECONDS
 
-VERSION=3.1.3
+VERSION=3.1.4
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Terminals use the dashboard; redirected output stays append-only text.
 ui_python="${XDG_DATA_HOME:-$HOME/.local/share}/shell-tools/magic-repair-ui/bin/python"
@@ -674,7 +674,7 @@ attempt_device() {
         wait_for_state "$mac" paired 2000; status=$?
         if [[ $status -ne 0 ]]; then
             [[ $status -ne 2 ]] || return 2
-            ui warn 'Pairing not confirmed. If this device is not available, switch it off/on now.' >&2
+            ui info 'Pairing not confirmed.'
             return 1
         fi
     fi
@@ -687,6 +687,20 @@ attempt_device() {
         printf '  Paired connection not confirmed; the next round will recheck before doing anything.\n' >&2
     fi
     return "$status"
+}
+
+# The command can succeed even when the input service is missing.
+check_input_registration() {
+    local mac=$1 input_state=unavailable
+    if run_call --input-status 1500 'checking macOS input' "$mac" \
+        "$ui_python" "$SCRIPT_DIR/lib/magic-repair/input_status.py" "$mac"; then
+        case $reply in
+            ready) input_state=registered ;;
+            missing) input_state=missing ;;
+        esac
+    fi
+    diagnostic_event input_state --arg address "$mac" --arg state "$input_state"
+    [[ $input_state == registered ]]
 }
 
 # A successful observation is provisional until all changes in the round are
@@ -706,8 +720,7 @@ verify_provisional_devices() {
             if [[ $status -eq 0 ]] && state_matches ready; then
                 if ! printf '%s' "$selected" | jq -e --argjson i "$index" '
                     .[$i].name // "" | ascii_downcase | test("magic (keyboard|trackpad|mouse)")' >/dev/null ||
-                    { run_call --input-status 1500 'checking macOS input' "$mac" \
-                        "$ui_python" "$SCRIPT_DIR/lib/magic-repair/input_status.py" "$mac" && [[ $reply == ready ]]; }; then
+                    check_input_registration "$mac"; then
                     call_deadline=0
                     continue
                 fi
