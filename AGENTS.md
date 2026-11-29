@@ -53,6 +53,8 @@ alone does not reproduce macOS terminal-session behavior.
   targets atomically at the exact state-file path under the repair lock. Unpair
   at most once per device. Pair sequentially because of PIN input. Confirm
   provisional successes after the last device mutation before reporting success.
+  For recognized Magic input devices, require a macOS input service for the same
+  Bluetooth address before reporting success.
 - Apply elapsed deadlines through the shared supervisor, including authorization
   and scan calls. Bound cleanup for subprocess groups and output relays so a
   descendant holding a pipe open cannot stall the run.

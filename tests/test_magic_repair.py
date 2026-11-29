@@ -60,6 +60,11 @@ elif cmd == '--inquiry':
 elif cmd == '--power': print(s.get('power', 1))
 elif cmd == '--is-connected': print(int(d['connected']) if d else 0)
 elif cmd == '--info': print(s.get('info_raw', json.dumps(d or {'address':a[1], 'paired':False, 'connected':False})))
+elif cmd == '--input-status':
+    if a[1] == s.get('drop_before_input'):
+        del s['drop_before_input']
+        d['connected'] = False
+    print('ready' if d and d['connected'] and not s.get('hid_missing') else 'missing')
 elif cmd == '--unpair':
     if s.get('unpair_after_reads'): s['pending_unpair'] = s['unpair_after_reads']
     elif not s.get('sticky'): d.update(paired=False, connected=False)
@@ -127,6 +132,7 @@ case ${1##*/} in
             *) printf '%s\n' "$FAKE_PERMISSION"; exit 0 ;;
         esac ;;
     discovery.py) exec blueutil --inquiry 10 --format json ;;
+    input_status.py) exec blueutil --input-status "$2" ;;
 esac
 exec "$REAL_PYTHON" "$@"
 ''')
@@ -424,6 +430,22 @@ exec "$REAL_PYTHON" "$@"
             ['--connect', MAC], ['--connect', OTHER],
             ['--unpair', MAC], ['--pair', MAC], ['--connect', MAC],
         ])
+
+    def test_bluetooth_link_without_registered_input_is_not_success(self):
+        self.data['hid_missing'] = True
+        self.save()
+        result = self.run_tool('--attempts', '2')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('macOS input not confirmed', result.stdout)
+        self.assertIn('0 connected, 1 failed', result.stdout)
+        self.assertEqual(self.mutations(), [['--connect', MAC]])
+
+    def test_link_that_drops_before_input_registration_can_be_renewed(self):
+        self.data['drop_before_input'] = MAC
+        self.save()
+        result = self.run_tool('--attempts', '2')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([a[0] for a in self.mutations()], ['--connect', '--unpair', '--pair', '--connect'])
 
     def test_argument_validation_precedes_bluetooth(self):
         for args in (('-s',), ('--wat',), ('--attempts', '0'), ('--timeout', '301'),

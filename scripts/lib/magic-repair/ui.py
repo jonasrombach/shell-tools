@@ -28,7 +28,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-VERSION = '3.1.1'
+VERSION = '3.1.2'
 BG = '#101827'
 CARD = '#162135'
 INK = '#edf2fb'
@@ -223,7 +223,7 @@ class Dashboard:
         if device.status in ('ready', 'failed'):
             detail = device.result_detail
         elif device.status == 'provisional':
-            detail = 'Connected. Final check pending.'
+            detail = 'Bluetooth link found. Verifying.'
         elif device.status == 'unavailable':
             detail = 'Bluetooth stopped before this device could be checked.'
         elif device.status == 'waiting':

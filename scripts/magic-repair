@@ -4,7 +4,7 @@
 set -o pipefail
 run_started=$SECONDS
 
-VERSION=3.1.1
+VERSION=3.1.2
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Terminals use the dashboard; redirected output stays append-only text.
 ui_python="${XDG_DATA_HOME:-$HOME/.local/share}/shell-tools/magic-repair-ui/bin/python"
@@ -626,7 +626,7 @@ attempt_device() {
         fi
         case $action in
             skip)
-                ui ok 'Already paired and connected to this Mac; skipping (use --force to renew).'
+                ui info 'Existing Bluetooth link found. Verifying the connection.'
                 return 0 ;;
             renew)
                 can_renew || return $?
@@ -691,20 +691,30 @@ verify_provisional_devices() {
     for ((index=0; index<count; index++)); do
         [[ ${device_results[$index]} == provisional ]] || continue
         mac=$(printf '%s' "$selected" | jq -r ".[$index].address")
+        hint=
         status=2
         if [[ $global_failure -eq 0 ]]; then
             now=$(clock_ms)
             call_deadline=$((now + 2000))
             read_device_state "$mac"; status=$?
+            if [[ $status -eq 0 ]] && state_matches ready; then
+                if ! printf '%s' "$selected" | jq -e --argjson i "$index" '
+                    .[$i].name // "" | ascii_downcase | test("magic (keyboard|trackpad|mouse)")' >/dev/null ||
+                    { run_call --input-status 1500 'checking macOS input' "$mac" \
+                        "$ui_python" "$SCRIPT_DIR/lib/magic-repair/input_status.py" "$mac" && [[ $reply == ready ]]; }; then
+                    call_deadline=0
+                    continue
+                fi
+                status=1
+                hint='Bluetooth link found. macOS input not confirmed.'
+            fi
             call_deadline=0
         fi
-        if [[ $status -eq 0 ]] && state_matches ready; then continue; fi
 
         if [[ $status -eq 0 ]]; then
             hint='Connection dropped after the last attempt.'
-        else
-            hint='Could not verify the connection.'
         fi
+        hint=${hint:-'Could not verify the connection.'}
         now=$(clock_ms)
         if [[ $status -ne 2 && $round -lt $attempts && $now -lt ${device_deadlines[$index]} ]]; then
             device_results[index]=pending

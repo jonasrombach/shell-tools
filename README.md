@@ -119,6 +119,8 @@ discard a newly established pairing. After a command fails or times out, the
 tool checks what actually happened before deciding what to do next. After each
 round, it rechecks provisionally connected targets. A connection that drops can
 use the remaining recovery rounds and time budget before the tool reports failure.
+For recognized Magic Keyboards, Trackpads and Mice, the final check also looks
+for an input service registered by macOS for the same Bluetooth address.
 
 Devices already selected on this Mac are remembered by their Bluetooth address,
 so they remain targets even if they later disappear from the paired list.
@@ -240,7 +242,7 @@ from reconnecting first. Power-cycling is the normal switching step; manual
 disconnection on the other Mac is not a prerequisite. If pairing still fails,
 connect rechargeable Magic devices to this Mac by USB/Lightning for one minute,
 then unplug them. macOS may require pairing confirmation or a PIN.
-Bluetooth connection checks cannot prove that keys or gestures work.
+The input-service check does not test individual keys or gestures.
 
 **Bluetooth permissions:** The tool reads authorization before device discovery
 or pairing. If permission is undecided, denied or restricted, interactive runs
