@@ -9,14 +9,13 @@ Product text, code comments and documentation are English.
 - Read `README.md` for supported behavior and installation.
 - `scripts/magic-repair`: Bash engine, selection, recovery, state and diagnostics.
 - `scripts/lib/magic-repair/ui.py`: Rich presentation driven by engine JSON events.
-- `scripts/lib/magic-repair/runtime.py`: subprocess deadlines, process-group cleanup and atomic state replacement.
-- `scripts/lib/magic-repair/permissions.py` and `discovery.py`: authorization and native Classic inquiry.
+- `scripts/lib/magic-repair/runtime.py`: subprocess supervision and atomic state replacement.
+- `scripts/lib/magic-repair/`: `permissions.py` checks authorization and `discovery.py` runs native Classic inquiry.
 - `scripts/lib/magic-repair/setup-ui` and `requirements.txt` beside it: isolated runtime.
 - `install.sh` / `uninstall.sh`: dependencies and shell-profile PATH entries.
 - `scripts/mirror-repair`: separate privileged plist patcher; do not run for checks.
 - `tests/`: unittest behavior tests with fake Bluetooth and temporary state.
-- `docs/magic-repair-review.md`: research and historical decisions. Read the
-  relevant section for Bluetooth changes; later sections supersede earlier ones.
+- `docs/magic-repair-review.md`: research and historical decisions about Bluetooth.
 
 ## Setup and verification
 
@@ -26,7 +25,7 @@ This creates `.venv`; it does not install commands or edit shell profiles.
 
 - `make check`: shell syntax, ShellCheck, Python syntax, fake-device tests and UI demo smoke check.
 - `make lint`: fast syntax/static checks only.
-- `make test`: behavior suite (about two minutes); defaults to macOS `/bin/bash` 3.2.
+- `make test`: behavior suite using macOS `/bin/bash` 3.2 by default.
 - `make test TEST_BASH="$(brew --prefix)/bin/bash"`: current Bash coverage.
 - `make demo`: static UI preview without Bluetooth, also useful in headless sessions.
 - Focused test: `.venv/bin/python -m unittest discover -s tests -p test_permissions.py -v`.
@@ -50,10 +49,10 @@ alone does not reproduce macOS terminal-session behavior.
   Discover unknown devices only with `--scan`. An incomplete or failed inquiry
   cannot authorize mutations, even if it produced partial results.
 - Recovery uses observed state for the selected address and tries the existing
-  pairing first by default. Before unpairing, save targets atomically at the
-  exact state-file path and reserve time to recover. Unpair at most once per
-  device. Pair sequentially because of PIN input. Confirm provisional successes
-  after the last device mutation before reporting success.
+  pairing first by default. Before unpairing, reserve time to recover and save
+  targets atomically at the exact state-file path under the repair lock. Unpair
+  at most once per device. Pair sequentially because of PIN input. Confirm
+  provisional successes after the last device mutation before reporting success.
 - Apply elapsed deadlines through the shared supervisor, including authorization
   and scan calls. Bound cleanup for subprocess groups and output relays so a
   descendant holding a pipe open cannot stall the run.
@@ -73,17 +72,16 @@ Normal verification uses fakes and `--demo`; never run a real repair, `--force`,
 tests belong to an explicitly requested test session. The installed commands run
 directly from this checkout, so edits can immediately affect the user's tools.
 
-Bluetooth authorization belongs to the responsible terminal/host app. Only read
-`CBManager.authorization()`; do not create a Bluetooth manager to request consent:
-hosts missing `NSBluetoothAlwaysUsageDescription` can abort instead of prompting.
-Open privacy settings with actionable guidance when access is missing. Do not
-modify/re-sign terminal apps or claim reinstalling grants permission.
+Bluetooth authorization belongs to the responsible terminal or host app.
+The preflight only reads `CBManager.authorization()`. Creating a manager to
+request consent can abort in hosts missing `NSBluetoothAlwaysUsageDescription`.
+If access is missing, open Bluetooth privacy settings in interactive sessions
+and explain how to grant access. Preserve the host app's bundle and signature.
 
 Keep device addresses/names, pairing input, diagnostics and personal config out of
 Git. Diagnostics are opt-in and private; do not capture PINs, stdin or unrelated
-devices. Keep atomic state saves, locking, and signal/child-process cleanup intact.
-Installation tests must use temporary HOME/XDG/profile paths and mocked package
-managers, never the user's actual profile.
+devices. Installation tests must use temporary HOME/XDG/profile paths and
+mocked package managers.
 
 ## Code Review Rules
 
