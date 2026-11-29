@@ -28,7 +28,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-VERSION = '3.1.0'
+VERSION = '3.1.1'
 BG = '#101827'
 CARD = '#162135'
 INK = '#edf2fb'
@@ -228,7 +228,7 @@ class Dashboard:
             detail = 'Bluetooth stopped before this device could be checked.'
         elif device.status == 'waiting':
             remaining = max(0, int((device.retry_at or self.clock()) - self.clock() + .99))
-            detail = f'Giving Bluetooth a moment · round {device.round + 1} next'
+            detail = device.hint or f'Giving Bluetooth a moment · round {device.round + 1} next'
             if remaining:
                 detail = f'Next try in {remaining}s · you can switch this device on now'
         elif device.status == 'cancelled':

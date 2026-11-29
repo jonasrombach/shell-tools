@@ -4,7 +4,7 @@
 set -o pipefail
 run_started=$SECONDS
 
-VERSION=3.1.0
+VERSION=3.1.1
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Terminals use the dashboard; redirected output stays append-only text.
 ui_python="${XDG_DATA_HOME:-$HOME/.local/share}/shell-tools/magic-repair-ui/bin/python"
@@ -683,6 +683,46 @@ attempt_device() {
     return "$status"
 }
 
+# A successful observation is provisional until all changes in the round are
+# done. A lost connection can still use the device's remaining recovery rounds.
+verify_provisional_devices() {
+    local index mac now status hint
+    device_deadline=0
+    for ((index=0; index<count; index++)); do
+        [[ ${device_results[$index]} == provisional ]] || continue
+        mac=$(printf '%s' "$selected" | jq -r ".[$index].address")
+        status=2
+        if [[ $global_failure -eq 0 ]]; then
+            now=$(clock_ms)
+            call_deadline=$((now + 2000))
+            read_device_state "$mac"; status=$?
+            call_deadline=0
+        fi
+        if [[ $status -eq 0 ]] && state_matches ready; then continue; fi
+
+        if [[ $status -eq 0 ]]; then
+            hint='Connection dropped after the last attempt.'
+        else
+            hint='Could not verify the connection.'
+        fi
+        now=$(clock_ms)
+        if [[ $status -ne 2 && $round -lt $attempts && $now -lt ${device_deadlines[$index]} ]]; then
+            device_results[index]=pending
+            retry_at[index]=0
+            more_rounds=1
+            ui warn "$hint Checking $mac again in the next round."
+            diagnostic_event device_result --arg address "$mac" --arg outcome retry \
+                --argjson retry_after_s 0 --arg hint "$hint Checking again."
+        else
+            device_results[index]=failed
+            failed=$((failed + 1))
+            ui error "Final connection check did not confirm $mac." >&2
+            diagnostic_event device_result --arg address "$mac" --arg outcome failed \
+                --arg hint "$hint Switch the device off and on, then retry."
+        fi
+    done
+}
+
 succeeded=0
 failed=0
 device_prepared=()
@@ -701,6 +741,7 @@ printf '\nRecovery budget: up to %ss per device from its first attempt; at most 
 # All targets get a first attempt before retries, so an absent accessory does
 # not consume its entire retry budget before the other accessory is tried.
 for ((round=1; round<=attempts; round++)); do
+    more_rounds=0
     for ((index=0; index<count; index++)); do
         [[ ${device_results[$index]} == pending ]] || continue
         mac=$(printf '%s' "$selected" | jq -r ".[$index].address")
@@ -745,14 +786,16 @@ for ((round=1; round<=attempts; round++)); do
         else
             if [[ $round -eq 1 ]]; then delay=2; else delay=5; fi
             retry_at[index]=$((now + delay * 1000))
+            more_rounds=1
             ui warn "Retry in ${delay}s or after other devices have had their turn."
             diagnostic_event device_result --arg address "$mac" --arg outcome retry --argjson retry_after_s "$delay"
         fi
-        if [[ $global_failure -ne 0 ]]; then break 2; fi
+        if [[ $global_failure -ne 0 ]]; then break; fi
     done
+    verify_provisional_devices
+    [[ $more_rounds -eq 1 && $global_failure -eq 0 ]] || break
 done
-# Recheck provisional successes after all mutations have stopped.
-device_deadline=0
+# The last verification ran after the last round's mutations.
 for ((index=0; index<count; index++)); do
     case ${device_results[$index]} in
         pending)
@@ -762,20 +805,9 @@ for ((index=0; index<count; index++)); do
             diagnostic_event device_result --arg address "$mac" --arg outcome not_attempted ;;
         provisional)
             mac=$(printf '%s' "$selected" | jq -r ".[$index].address")
-            now=$(clock_ms)
-            call_deadline=$((now + 2000))
-            if [[ $global_failure -eq 0 ]] && read_device_state "$mac" && state_matches ready; then
-                device_results[index]=success
-                succeeded=$((succeeded + 1))
-                diagnostic_event device_result --arg address "$mac" --arg outcome ready
-            else
-                device_results[index]=failed
-                failed=$((failed + 1))
-                ui error "Final connection check did not confirm $mac." >&2
-                diagnostic_event device_result --arg address "$mac" --arg outcome failed \
-                    --arg hint 'Final connection check failed. Switch the device off and on, then retry.'
-            fi
-            call_deadline=0 ;;
+            device_results[index]=success
+            succeeded=$((succeeded + 1))
+            diagnostic_event device_result --arg address "$mac" --arg outcome ready ;;
     esac
 done
 printf '\nResult: %s connected, %s failed (%ss elapsed).\n' "$succeeded" "$failed" "$((SECONDS - run_started))"

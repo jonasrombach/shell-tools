@@ -116,9 +116,9 @@ first attempt before retries start, so an unavailable Trackpad does not consume
 all its retries before the Keyboard is tried. Already completed steps are kept:
 pairing is removed at most once per device, and a failed connection does not
 discard a newly established pairing. After a command fails or times out, the
-tool checks what actually happened before deciding what to do next. Once
-repairs are done, it rechecks each provisionally connected target before
-reporting success.
+tool checks what actually happened before deciding what to do next. After each
+round, it rechecks provisionally connected targets. A connection that drops can
+use the remaining recovery rounds and time budget before the tool reports failure.
 
 Devices already selected on this Mac are remembered by their Bluetooth address,
 so they remain targets even if they later disappear from the paired list.
@@ -145,8 +145,8 @@ planned action per device. Diagnostic logging remains optional.
 Recovery has a **45-second elapsed budget per device**, starting with its first
 attempt. Pauses and time spent on other devices count toward that deadline;
 it is never reset. The total run can take longer than 45 seconds for multiple
-devices. Process cleanup and the final check (up to 2 seconds per provisionally
-connected target) add time after recovery. Pairing calls
+devices. Checking a provisionally connected target at the end of a round takes
+up to 2 seconds. Pairing calls
 have a 12-second limit, connection calls 8 seconds, and local state queries
 3 seconds. Local unpair/disconnect calls and initial discovery are limited to
 5 seconds. Recovery steps are also capped by the remaining device budget.

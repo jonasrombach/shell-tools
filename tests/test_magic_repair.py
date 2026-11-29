@@ -80,6 +80,10 @@ elif cmd == '--pair':
 elif cmd == '--connect':
     if not d or not d['paired']: sys.exit(1)
     if not s.get('false_connect'): d['connected'] = True
+    if a[1] == s.get('connect_before_timeout'):
+        del s['connect_before_timeout']
+        p.write_text(json.dumps(s))
+        time.sleep(60)
     if a[1] == s.get('connect_drops_first'):
         s['devices'][0]['connected'] = False
 elif cmd == '--disconnect': d['connected'] = False
@@ -406,6 +410,20 @@ exec "$REAL_PYTHON" "$@"
         self.assertIn(f'Final connection check did not confirm {MAC}', result.stderr)
         self.assertIn('1 connected, 1 failed', result.stdout)
         self.assertEqual(self.mutations(), [['--connect', MAC], ['--connect', OTHER]])
+
+    def test_final_check_retries_a_connection_that_dropped_after_the_probe(self):
+        self.data['devices'].append(dict(address=OTHER, name='Magic Keyboard Jonas',
+                                         paired=True, connected=False))
+        self.data.update(connect_before_timeout=MAC, connect_drops_first=OTHER)
+        self.save()
+        result = self.run_tool('--attempts', '2')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('Timed out while connecting', result.stderr)
+        self.assertIn('2 connected, 0 failed', result.stdout)
+        self.assertEqual(self.mutations(), [
+            ['--connect', MAC], ['--connect', OTHER],
+            ['--unpair', MAC], ['--pair', MAC], ['--connect', MAC],
+        ])
 
     def test_argument_validation_precedes_bluetooth(self):
         for args in (('-s',), ('--wat',), ('--attempts', '0'), ('--timeout', '301'),
