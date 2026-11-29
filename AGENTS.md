@@ -8,8 +8,9 @@ Product text, code comments and documentation are English.
 
 - Read `README.md` for supported behavior and installation.
 - `scripts/magic-repair`: Bash engine, selection, recovery, state and diagnostics.
-- `scripts/lib/magic-repair/ui.py`: Rich presentation; JSON events from the engine.
-- `scripts/lib/magic-repair/permissions.py`: read-only Bluetooth authorization.
+- `scripts/lib/magic-repair/ui.py`: Rich presentation driven by engine JSON events.
+- `scripts/lib/magic-repair/runtime.py`: subprocess deadlines, process-group cleanup and atomic state replacement.
+- `scripts/lib/magic-repair/permissions.py` and `discovery.py`: authorization and native Classic inquiry.
 - `scripts/lib/magic-repair/setup-ui` and `requirements.txt` beside it: isolated runtime.
 - `install.sh` / `uninstall.sh`: dependencies and shell-profile PATH entries.
 - `scripts/mirror-repair`: separate privileged plist patcher; do not run for checks.
@@ -35,6 +36,9 @@ Run checks relevant to the change; a documentation-only change needs link/comman
 review and `git diff --check`, not repeated full behavior suites. Add a regression
 test for meaningful behavioral fixes; avoid snapshots of every UI detail or tests
 that merely restate implementation. Report what ran and any unverified limitation.
+Use a controlling terminal (`pty.fork()`) for prompt and signal tests that exercise
+the renderer and engine together. A PTY slave attached as stdin via `openpty()`
+alone does not reproduce macOS terminal-session behavior.
 
 ## Compatibility and product constraints
 
@@ -43,9 +47,16 @@ that merely restate implementation. Report what ran and any unverified limitatio
 - Magic Repair moves accessories between Macs with different Apple Accounts.
   Both Macs may be awake. No remote disconnect, companion app, daemon or shared account.
 - Default selection is names containing both literal terms `Magic` and `Jonas`.
-  Remember selected addresses before unpairing; discover unknown devices only with `--scan`.
-- Recovery follows observed paired/connected state. Keep elapsed deadlines and
-  bounded calls; unpair at most once per device. Pair sequentially because of PIN input.
+  Discover unknown devices only with `--scan`. An incomplete or failed inquiry
+  cannot authorize mutations, even if it produced partial results.
+- Recovery uses observed state for the selected address and tries the existing
+  pairing first by default. Before unpairing, save targets atomically at the
+  exact state-file path and reserve time to recover. Unpair at most once per
+  device. Pair sequentially because of PIN input. Confirm provisional successes
+  after the last device mutation before reporting success.
+- Apply elapsed deadlines through the shared supervisor, including authorization
+  and scan calls. Bound cleanup for subprocess groups and output relays so a
+  descendant holding a pipe open cannot stall the run.
 - The engine owns stdin. The renderer never reads it, pauses for Bluetooth responses,
   respects `NO_COLOR`, and degrades automatically for redirected/dumb terminals.
   Keep one default presentation; do not add appearance-mode choices.
