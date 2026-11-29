@@ -28,7 +28,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-VERSION = '3.1.2'
+VERSION = '3.1.3'
 BG = '#101827'
 CARD = '#162135'
 INK = '#edf2fb'
@@ -262,6 +262,7 @@ class Dashboard:
         success = finished and self.exit_status == 0
         cancelled = self.exit_status in (130, 143)
         access_blocked = finished and not cancelled and self.failure_reason == 'bluetooth_access'
+        power_off = finished and not cancelled and self.failure_reason == 'bluetooth_off'
         color = MINT if success and not self.preview else AMBER if cancelled else ROSE if finished and not success else VIOLET
         header = Table.grid(expand=True)
         header.add_column(ratio=1)
@@ -291,6 +292,9 @@ class Dashboard:
         elif access_blocked:
             title = 'Bluetooth access needs attention.'
             subtitle = 'Check permission for the app hosting this terminal.'
+        elif power_off:
+            title = 'Bluetooth is off on this Mac.'
+            subtitle = 'Turn it on in System Settings → Bluetooth.'
         elif finished and not self.devices:
             title, subtitle = 'Couldn’t start the handoff.', self.failure_message or 'See the error above before trying again.'
         elif finished and self.preview:
@@ -308,7 +312,7 @@ class Dashboard:
         else:
             title, subtitle = 'A little magic. All connected.', 'Checking your saved devices and Bluetooth.'
         hero = Group(text(eyebrow, f'bold {color}'), text(title, f'bold {INK}'), text(subtitle, MUTED))
-        items = list(self.devices.values())
+        items = [] if power_off else list(self.devices.values())
         if access_blocked:
             link = text('Open Bluetooth privacy settings', f'bold {VIOLET}')
             link.stylize('link x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth')
@@ -339,7 +343,9 @@ class Dashboard:
         footer = Table.grid(expand=True)
         footer.add_column(ratio=1)
         footer.add_column(justify='right')
-        if finished:
+        if power_off:
+            footer.add_row(text('↻  Retry after turning on Bluetooth.', ROSE), text(f'{self.elapsed:.1f}s', MUTED))
+        elif finished:
             footer.add_row(text('✓  All set.' if success and not self.preview else '◇  Preview complete.' if success else '◇  Resolve access, then run again.' if access_blocked else '↻  Run magic-repair to retry.', color), text('' if self.demo else f'{self.elapsed:.1f}s', MUTED))
         else:
             footer.add_row(text(f'{self.pulse()}  Working locally', MUTED), text('CTRL C  Cancel', MUTED))

@@ -4,7 +4,7 @@
 set -o pipefail
 run_started=$SECONDS
 
-VERSION=3.1.2
+VERSION=3.1.3
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Terminals use the dashboard; redirected output stays append-only text.
 ui_python="${XDG_DATA_HOME:-$HOME/.local/share}/shell-tools/magic-repair-ui/bin/python"
@@ -113,6 +113,14 @@ fail() {
     diagnostic_event failure --arg reason "${failure_reason:-setup}" --arg message "$*"
     printf 'Error: %s\n' "$*" >&2
     exit 1
+}
+require_bluetooth_power() {
+    run_blueutil --power || fail 'Cannot read Bluetooth power state'
+    if [[ $reply == 0 ]]; then
+        failure_reason=bluetooth_off
+        fail 'Bluetooth is off on this Mac. Turn it on in System Settings > Bluetooth and run magic-repair again.'
+    fi
+    [[ $reply == 1 ]] || fail 'Invalid Bluetooth power state'
 }
 usage_error() { printf 'Error: %s\nUse --help for usage.\n' "$*" >&2; exit 2; }
 need_value() { [[ $# -ge 2 && -n $2 && $2 != -* ]] || usage_error "$1 requires a value"; }
@@ -430,8 +438,7 @@ paired=$reply
 printf '%s' "$paired" | validate_devices || fail 'blueutil returned an invalid device list'
 nearby='[]'
 if [[ $scan -eq 1 ]]; then
-    run_blueutil --power || fail 'Cannot read Bluetooth power state'
-    [[ $reply == 1 ]] || fail 'Bluetooth is off. Enable it in System Settings > Bluetooth, then scan again.'
+    require_bluetooth_power
     ui info 'Scanning for nearby devices. Switch the Keyboard/Trackpad on now.'
     ui info 'Discovery takes 10s; names may need longer (20s total limit). Only matching names will be selected.'
     run_call --inquiry 20000 'searching for nearby devices' '' \
@@ -548,8 +555,7 @@ if [[ $preview -eq 1 ]]; then
     printf 'Limits: %ss total per device; up to %s state-aware recovery rounds.\n' "$timeout" "$attempts"
     exit "$preview_status"
 fi
-run_blueutil --power || fail 'Cannot read Bluetooth power state'
-[[ $reply == 1 ]] || fail 'Bluetooth is off. Enable it in System Settings > Bluetooth, then retry.'
+require_bluetooth_power
 # Persist at the exact destination before any mutation.
 state_tmp=$(mktemp "$state_dir/.devices.XXXXXXXX") || fail 'Cannot prepare remembered devices'
 if ! printf '%s\n' "$cached" | jq --argjson selected "$selected" '

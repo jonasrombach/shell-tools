@@ -243,6 +243,8 @@ disconnection on the other Mac is not a prerequisite. If pairing still fails,
 connect rechargeable Magic devices to this Mac by USB/Lightning for one minute,
 then unplug them. macOS may require pairing confirmation or a PIN.
 The input-service check does not test individual keys or gestures.
+Keep Bluetooth enabled on the destination Mac. For a single-Mac test, disable
+Bluetooth on the other Mac only.
 
 **Bluetooth permissions:** The tool reads authorization before device discovery
 or pairing. If permission is undecided, denied or restricted, interactive runs

@@ -361,6 +361,15 @@ exec "$REAL_PYTHON" "$@"
         self.assertEqual(self.run_tool().returncode, 1)
         self.assertEqual(self.mutations(), [])
 
+    def test_dashboard_identifies_bluetooth_power_as_the_blocker(self):
+        self.data['power'] = 0
+        self.save()
+        status, output = self.run_dashboard('--re-pair', '--device', MAC)
+        self.assertEqual(status, 1, output)
+        self.assertIn('Bluetooth is off on this Mac.', output)
+        self.assertNotIn('NEEDS ATTENTION', output)
+        self.assertEqual(self.mutations(), [])
+
     def test_unpair_failure_never_pairs(self):
         for change in ({'fail':'--unpair'}, {'sticky':True}):
             self.data.update(change)
