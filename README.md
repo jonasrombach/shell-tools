@@ -178,9 +178,9 @@ than taking over the whole screen. The final cards show which devices kept
 their pairing and which needed a new one. `magic-repair --demo` shows both
 paths without accessing Bluetooth.
 
-Pairing prompts pause redraws and keep stdin attached to the terminal. Original
-Bluetooth responses remain visible; the dashboard resumes when the step ends.
-Time labels describe limits, never invented completion percentages. Colors
+Open pairing prompts pause redraws and keep stdin attached to the terminal.
+Complete Bluetooth responses appear above the dashboard. A single elapsed
+timer stays in the footer while the device cards show the current phase. Colors
 respect `NO_COLOR` and `--no-color`; redirected output and `TERM=dumb` get
 append-only text automatically. Press **Ctrl-C** to cancel; the child process
 and lock are cleaned up, while saved addresses stay available for the next run.

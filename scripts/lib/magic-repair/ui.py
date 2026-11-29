@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Magic Repair's terminal presentation. Bluetooth stays in the Bash engine.
 
-The renderer never reads stdin. The engine owns pairing input; any raw response
-pauses redraws until the Bluetooth call finishes. IPC events are ephemeral and
+The renderer never reads stdin. The engine owns pairing input. Open prompts
+pause redraws until the Bluetooth call finishes. IPC events are ephemeral and
 contain no pairing prompts or input. --demo does not start the engine.
 """
 from __future__ import annotations
@@ -28,7 +28,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-VERSION = '3.1.4'
+VERSION = '3.1.5'
 BG = '#101827'
 CARD = '#162135'
 INK = '#edf2fb'
@@ -39,7 +39,6 @@ VIOLET = '#c4a7ff'
 MINT = '#7de2c1'
 AMBER = '#ffd48b'
 ROSE = '#ff9baa'
-SPINNER = ('⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏')
 
 
 def clean(value: object) -> str:
@@ -61,8 +60,6 @@ class Device:
     paired: bool = False
     connected: bool = False
     round: int = 0
-    deadline: float | None = None
-    retry_at: float | None = None
     touched: bool = False
     pairing_changed: bool = False
     steps: set[str] = field(default_factory=set)
@@ -97,10 +94,6 @@ class Dashboard:
         self.started = clock()
         self.finished_at = None
         self.devices: dict[str, Device] = {}
-        self.active = ''
-        self.action = ''
-        self.action_started = self.started
-        self.action_limit = 0.0
         self.scanning = '--scan' in args
         self.scan_finished = False
         self.list_only = '--list' in args
@@ -113,7 +106,6 @@ class Dashboard:
         self.failure_message = ''
 
     def consume(self, event: dict):
-        now = self.clock()
         kind = event.get('event')
         address = event.get('address', '')
         device = self.devices.get(address)
@@ -132,26 +124,19 @@ class Dashboard:
         elif kind == 'preview' and device:
             device.preview_plan = clean(event['plan'])
         elif kind == 'device' and device:
-            self.active = address
             device.status = 'active'
             device.round = event['round']
-            device.deadline = now + max(0, event['remaining_s'])
-            device.retry_at = None
         elif kind == 'call_start':
-            self.action = event['action']
-            self.action_started = now
-            self.action_limit = event['limit_s']
-            if self.action == '--inquiry':
+            action = event['action']
+            if action == '--inquiry':
                 self.scanning = True
-            if device and self.action in ('--unpair', '--pair', '--connect', '--disconnect'):
+            if device and action in ('--unpair', '--pair', '--connect', '--disconnect'):
                 device.status = 'active'
-                device.phase = {'--unpair':'Release', '--disconnect':'Release', '--pair':'Pair', '--connect':'Connect'}[self.action]
-                device.phase_action = self.action
+                device.phase = {'--unpair':'Release', '--disconnect':'Release', '--pair':'Pair', '--connect':'Connect'}[action]
+                device.phase_action = action
                 device.touched = True
-                if self.action in ('--unpair', '--pair'):
+                if action in ('--unpair', '--pair'):
                     device.pairing_changed = True
-        elif kind == 'call_end':
-            self.action = ''
         elif kind == 'state' and device:
             device.paired, device.connected = event['paired'], event['connected']
             if device.phase_action == '--unpair' and not device.paired or device.phase_action == '--disconnect' and not device.connected:
@@ -164,18 +149,14 @@ class Dashboard:
             device.status = {'ready':'ready', 'failed':'failed', 'retry':'waiting',
                              'not_attempted':'unavailable', 'provisional':'provisional'}[event['outcome']]
             device.hint = clean(event.get('hint', ''))
-            if device.status == 'waiting':
-                device.retry_at = now + event['retry_after_s']
             if device.status == 'ready':
                 device.steps.update(('Pair', 'Connect'))
-            self.active = ''
         elif kind == 'run_end':
             self.finish(event['exit_status'])
 
     def finish(self, status: int):
         self.exit_status = status
         self.finished_at = self.clock()
-        self.action = ''
         for device in self.devices.values():
             if device.status not in ('ready', 'failed', 'unavailable'):
                 if self.preview and status not in (130, 143):
@@ -189,9 +170,6 @@ class Dashboard:
     def elapsed(self) -> float:
         return (self.finished_at if self.finished_at is not None else self.clock()) - self.started
 
-    def pulse(self) -> str:
-        return '·' if self.finished_at is not None else SPINNER[int(self.elapsed * 8) % len(SPINNER)]
-
     def device_card(self, device: Device, compact: bool = False):
         icon, kind = device.kind
         states = {
@@ -199,8 +177,8 @@ class Dashboard:
             'cancelled': ('— STOPPED', AMBER), 'preview': ('◇ SELECTED', VIOLET),
             'unavailable': ('— NOT CHECKED', AMBER),
             'provisional': ('◇ VERIFYING', VIOLET),
-            'waiting': (f'{self.pulse()} RETRYING', AMBER), 'queued': ('· UP NEXT', FAINT),
-            'active': (f'{self.pulse()} {device.phase.upper() or "CHECKING"}', VIOLET),
+            'waiting': ('◇ RETRYING', AMBER), 'queued': ('· UP NEXT', FAINT),
+            'active': (f'● {device.phase.upper() or "CHECKING"}', VIOLET),
         }
         label, color = states[device.status]
         top = Table.grid(expand=True, padding=0)
@@ -223,21 +201,16 @@ class Dashboard:
         elif device.status == 'unavailable':
             detail = 'Bluetooth stopped before this device could be checked.'
         elif device.status == 'waiting':
-            remaining = max(0, int((device.retry_at or self.clock()) - self.clock() + .99))
-            detail = device.hint or f'Giving Bluetooth a moment · round {device.round + 1} next'
-            if remaining:
-                detail = f'Next try in {remaining}s · keep this device switched on'
+            detail = device.hint or f'Keep switched on · round {device.round + 1} next'
         elif device.status == 'cancelled':
             detail = 'Saved for your next attempt.'
         elif device.status == 'preview':
             detail = device.preview_plan
         elif device.status == 'active':
-            detail = {'Release':'Clearing the previous local connection.',
-                      'Pair':'Establishing a fresh pairing.',
-                      'Connect':'Opening the wireless connection.'}.get(device.phase, 'Checking the current connection.')
-            if self.action and device.address == self.active:
-                left = max(0, self.action_limit - (self.clock() - self.action_started))
-                detail += f' Up to {left:.0f}s.'
+            detail = {'--unpair': 'Removing the local pairing.',
+                      '--disconnect': 'Disconnecting the local link.',
+                      '--pair': 'Establishing a new pairing.',
+                      '--connect': 'Opening the Bluetooth link.'}.get(device.phase_action, 'Checking the connection.')
         else:
             detail = 'Waiting its turn.'
         rows = [top, name]
@@ -246,8 +219,9 @@ class Dashboard:
         elif not compact:
             rows += [text(''), rail]
         if detail:
+            in_progress = device.status in ('queued', 'active', 'waiting', 'provisional')
             rows.append(text(detail, MUTED, overflow='ellipsis',
-                             no_wrap=compact and not self.preview and device.status != 'failed'))
+                             no_wrap=in_progress or compact and not self.preview and device.status != 'failed'))
         return Panel(Group(*rows), box=box.ROUNDED, padding=(1 if not compact else 0, 2 if not compact else 1),
                      style=f'{INK} on {CARD}', border_style=color if device.status in ('active', 'ready', 'failed') else LINE)
 
@@ -281,8 +255,6 @@ class Dashboard:
                 title = 'Your desk. Back in sync.'
                 ready = sum(d.status == 'ready' for d in self.devices.values())
                 subtitle = f'{ready} of {count} devices connected'
-                if not self.demo:
-                    subtitle += f' · {self.elapsed:.1f}s total'
         elif cancelled:
             title, subtitle = 'Paused by you.', 'Your saved devices are ready for another attempt.'
         elif access_blocked:
@@ -329,22 +301,19 @@ class Dashboard:
         elif items:
             cards = Group(*(self.device_card(d, tight) for d in items))
         else:
-            title_line = Text(f'{self.pulse()}  ' + ('Searching nearby' if self.scanning else 'Preparing the handoff'), style=f'bold {VIOLET}')
+            title_line = Text('Searching nearby' if self.scanning else 'Preparing the handoff', style=f'bold {VIOLET}')
             detail = 'Known devices stay remembered. New names must match your filter.'
-            if self.action == '--inquiry':
-                elapsed = self.clock() - self.action_started
-                detail = f'{elapsed:.0f}s elapsed · up to {max(0, self.action_limit - elapsed):.0f}s left in this search'
             cards = Panel(Group(title_line, text(detail, MUTED)), box=box.ROUNDED, border_style=LINE,
                           style=f'{INK} on {CARD}', padding=(1, 2))
         footer = Table.grid(expand=True)
         footer.add_column(ratio=1)
         footer.add_column(justify='right')
         if power_off:
-            footer.add_row(text('↻  Retry after turning on Bluetooth.', ROSE), text(f'{self.elapsed:.1f}s', MUTED))
+            footer.add_row(text('↻  Retry after turning on Bluetooth.', ROSE), text(f'{self.elapsed:.1f}s total', MUTED))
         elif finished:
-            footer.add_row(text('✓  All set.' if success and not self.preview else '◇  Preview complete.' if success else '◇  Resolve access, then run again.' if access_blocked else '↻  Run magic-repair to retry.', color), text('' if self.demo else f'{self.elapsed:.1f}s', MUTED))
+            footer.add_row(text('✓  All set.' if success and not self.preview else '◇  Preview complete.' if success else '◇  Resolve access, then run again.' if access_blocked else '↻  Run magic-repair to retry.', color), text('' if self.demo else f'{self.elapsed:.1f}s total', MUTED))
         else:
-            footer.add_row(text(f'{self.pulse()}  Working locally', MUTED), text('CTRL C  Cancel', MUTED))
+            footer.add_row(text('CTRL C  Cancel', MUTED), text(f'{int(self.elapsed)}s elapsed', MUTED))
         contents = [header, text(''), hero, text(''), cards, text(''), footer]
         if self.log_path and finished:
             contents += [text(f'Diagnostics  {self.log_path}', FAINT, overflow='fold')]
@@ -377,13 +346,18 @@ class TerminalView:
     def __init__(self, console: Console, model: Dashboard):
         self.console, self.model = console, model
         self.live = None
+        self.last_lines = None
         self.paused = False
         self.raw_open_line = False
 
     def refresh(self):
-        if self.paused:
+        if self.paused or self.model.finished_at is not None:
             return
         frame = self.model.render(self.console.width, self.console.height)
+        lines = self.console.render_lines(frame, self.console.options, pad=False)
+        if self.live is not None and lines == self.last_lines:
+            return
+        self.last_lines = lines
         if self.live is None:
             self.live = Live(frame, console=self.console, auto_refresh=False, transient=True,
                              redirect_stdout=False, redirect_stderr=False, vertical_overflow='crop')
@@ -393,14 +367,14 @@ class TerminalView:
 
     def raw(self, data: bytes):
         # Prompts without a trailing newline stay raw so stdin editing is intact.
-        if not self.paused:
-            self.stop()
-            self.paused = True
         if data.endswith(b'\n') and not self.raw_open_line:
             self.console.print(Panel(text(data.decode('utf-8', 'replace').rstrip(), MUTED),
                                      title=text('Bluetooth response', AMBER), box=box.ROUNDED,
                                      border_style=LINE, style=f'{INK} on {BG}', width=min(self.console.width, 104)))
         else:
+            if not self.paused:
+                self.stop()
+                self.paused = True
             sys.stderr.buffer.write(data)
             sys.stderr.buffer.flush()
         self.raw_open_line = not data.endswith(b'\n')

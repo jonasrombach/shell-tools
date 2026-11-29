@@ -58,9 +58,10 @@ alone does not reproduce macOS terminal-session behavior.
 - Apply elapsed deadlines through the shared supervisor, including authorization
   and scan calls. Bound cleanup for subprocess groups and output relays so a
   descendant holding a pipe open cannot stall the run.
-- The engine owns stdin. The renderer never reads it, pauses for Bluetooth responses,
-  respects `NO_COLOR`, and degrades automatically for redirected/dumb terminals.
-  Keep one default presentation; do not add appearance-mode choices.
+- The engine owns stdin. The renderer pauses for open Bluetooth prompts and
+  shows complete responses above the dashboard. Keep elapsed time in one
+  place so local state polls cannot introduce or reset visible countdowns.
+  Respect `NO_COLOR` and keep one presentation with a plain fallback.
 - Config is data, never sourced. `--list` and `--dry-run` must not change pairings
   or remembered targets (explicit diagnostics may write logs; `--scan` may inquire).
 - Keep runtime dependencies in `scripts/lib/magic-repair/requirements.txt`.
